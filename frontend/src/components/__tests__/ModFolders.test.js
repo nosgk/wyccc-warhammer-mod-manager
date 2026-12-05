@@ -5,7 +5,7 @@ import ModContextMenu from '../ModContextMenu.vue'
 
 const mods = ['a', 'b', 'c'].map(id => ({ id, effective_name: id, pack_name: `${id}.pack`, source: 'data' }))
 const folder = { id: 'folder', name: '界面', mod_ids: ['a', 'c'], collapsed_active: false, collapsed_inactive: false }
-const list = (overrides = {}) => mount(ModList, { props: { title: 'MOD', mods, folders: [folder], foldersVisible: true, ...overrides } })
+const list = (overrides = {}) => mount(ModList, { props: { title: 'MOD', mods, folders: [folder], ...overrides } })
 
 describe('MOD folder list', () => {
   it.each([false, true])('puts name-sorted folders before loose MODs in the active=%s panel', async active => {
@@ -22,18 +22,19 @@ describe('MOD folder list', () => {
     expect(children.at(-1).dataset.modId).toBe('b')
     await wrapper.setProps({ folders: folders.map(item => item.id === 'last' ? { ...item, name: 'Aardvark' } : item) })
     expect(wrapper.findAll('.mod-folder-name')[0].text()).toBe('Aardvark')
-    await wrapper.setProps({ foldersVisible: false })
+    // Hiding folders (the header toggle) hands the list no folders at all.
+    await wrapper.setProps({ folders: [], folderLayout: [] })
     expect(wrapper.findAll('.row-title').map(item => item.text())).toEqual(['b', 'a', 'c'])
     wrapper.unmount()
   })
   it('keeps flat-view dragging as an ordering operation without removing folder membership', async () => {
-    const wrapper = list({ foldersVisible: false, active: true, orderIds: ['a', 'b', 'c'] })
+    const wrapper = list({ folders: [], folderLayout: [], active: true, orderIds: ['a', 'b', 'c'] })
     expect(wrapper.findAll('.row-title').map(item => item.text())).toEqual(['a', 'b', 'c'])
     await wrapper.get('[data-mod-id="a"]').trigger('dragstart')
     await wrapper.get('[data-mod-id="b"]').trigger('drop')
     expect(wrapper.emitted('drop-in-folder')).toBeUndefined()
     expect(wrapper.emitted('drop-mods')[0][0]).toMatchObject({ ids: ['a'], targetId: 'b' })
-    expect(wrapper.props('folders')[0].mod_ids).toEqual(['a', 'c'])
+    expect(folder.mod_ids).toEqual(['a', 'c'])
     wrapper.unmount()
   })
   it('accepts a MOD transfer onto the header and ignores unrelated or invalid drag data', async () => {

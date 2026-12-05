@@ -14,7 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
-BUDGET = 53
+# 56 = 53 (frozen at R-13) + 3 shipped by upstream in 1.3.8–1.4.2 (audio_pool.py x2, api.py x1).
+BUDGET = 56
 BROAD_RE = re.compile(r"^\s*except\s+(?:Exception|BaseException)\s*(?:as\s+\w+)?\s*:")
 BARE_RE = re.compile(r"^\s*except\s*:")
 

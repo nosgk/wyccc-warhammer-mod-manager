@@ -76,7 +76,8 @@ from .mod_watcher import ModChangeMonitor
 from .pack_reader import read_pack_index, read_pack_layout
 from .schema_update import db_table_name, installed_definitions, update_mod_schema
 from .table_schema import load_latest_schema
-from .scanner import ModScanner, is_internal_feature_mod
+from .scanner import ModScanner, _asset_id, is_internal_feature_mod
+from .sfo_patch import SFO_PACK, build_sfo_patch
 from .save_games import SaveGameService
 from .playset_json import (
     build_export_payload,
@@ -102,6 +103,7 @@ from .start_options import (
     build_runtime_options_pack,
     collect_game_data_source_snapshot,
     remove_disabled_runtime_options,
+    write_pfh5_pack,
 )
 from .dynamic_ror_patch_state import ensure_dynamic_ror_compatibility_patch
 from .variant_selector_patch_state import ensure_variant_selector_compatibility_patch
@@ -382,6 +384,7 @@ class API:
             "publish_workshop_item": self._publish_workshop_item,
             "open_mod_in_rpfm": self._open_mod_in_rpfm,
             "update_mod_table_schemas": self._update_mod_table_schemas,
+            "create_sfo_patch": self._create_sfo_patch,
             "copy_mod_to_data": self._copy_mod_to_data,
             "sync_workshop_to_data": self._sync_workshop_to_data,
         }
@@ -1608,7 +1611,7 @@ class API:
         ordered_mod_ids: list[str],
         expected_token: str = "",
     ) -> dict[str, Any]:
-        with self._order_lock:
+        with self._order_lock, self._context_lock:
             return self._save_load_order_locked(ordered_mod_ids, expected_token)
 
     def _save_load_order_locked(
@@ -1617,6 +1620,10 @@ class API:
         expected_token: str = "",
     ) -> dict[str, Any]:
         paths = self.settings_service.resolve_game_paths()
+        ordered_mod_ids = [
+            mod_id for mod_id in self._canonicalize_mod_ids(ordered_mod_ids)
+            if not parse_pending_workshop_mod_id(mod_id)
+        ]
         if not paths.game_definition.uses_mod_list:
             plan = self._directory_mod_plan(ordered_mod_ids)
             game_id = paths.game_id
@@ -1647,7 +1654,6 @@ class API:
             paths.workshop_path,
         )
         game_id = paths.game_id
-        ordered_mod_ids = self._canonicalize_mod_ids(ordered_mod_ids)
         plan = self.load_order.build_plan(
             paths.game_path,
             paths.data_path,
@@ -2166,6 +2172,7 @@ class API:
                 executable_name=paths.game_definition.executable_name,
                 process_name=paths.game_definition.process_name,
                 app_id=paths.game_definition.app_id,
+                enable_audio_pool_expansion=bool(settings.get("enable_audio_pool_expansion")),
             )
             self.set_game_running(True, force=True)
             return {
@@ -2315,6 +2322,10 @@ class API:
             app_id=paths.game_definition.app_id,
             launch_executable_name=paths.game_definition.launch_executable_name,
             uses_mod_list=paths.game_definition.uses_mod_list,
+            enable_audio_pool_expansion=(
+                paths.game_id == "warhammer3"
+                and bool(self.settings_service.get().get("enable_audio_pool_expansion"))
+            ),
         )
         external_mod_manager = not paths.game_definition.uses_mod_list
         running = self.detect_game_running() if external_mod_manager else True
@@ -2741,7 +2752,8 @@ class API:
     def _export_share(self, ordered_mod_ids: list[str]) -> dict[str, str]:
         with self._context_lock:
             mods = [self._require_asset(mod_id) for mod_id in ordered_mod_ids]
-            return {"share_code": export_share(mods, self._active_game().id)}
+            paths = self.settings_service.resolve_game_paths()
+            return {"share_code": export_share(mods, self._active_game().id, paths.game_path)}
 
     def _preview_import_share(self, share_code: str) -> dict[str, Any]:
         with self._context_lock:
@@ -2789,22 +2801,45 @@ class API:
 
     def _import_share(self, share_code: str) -> dict[str, Any]:
         with self._context_lock:
-            references = parse_share(share_code, self._active_game().id)
+            game = self._active_game()
+            revision = self._game_context_revision
+            playset_id = self.state_repository.get_current_playset_id(game.id)
+            references = parse_share(share_code, game.id)
             ordered_ids, missing = resolve_share_with_pending(references, self._assets)
-            self.state_repository.update_current_playset(
-                ordered_ids, self._active_game().id
-            )
-            pending_workshop_ids = list(
-                dict.fromkeys(
-                    str(reference.get("workshop_id") or "")
-                    for reference in missing
-                    if str(reference.get("workshop_id") or "").isdigit()
-                )
-            )
+        workshop_ids = list(dict.fromkeys(
+            reference["workshop_id"] for reference in missing if reference.get("workshop_id")
+        ))
+        try:
+            _, _, subscription_failures = self._subscribe_workshop_import_items(workshop_ids, int(game.app_id))
+        except SteamworksBridgeError as exc:
+            raise ValueError(f"share.subscriptionFailed: {' '.join(str(exc).splitlines())}") from exc
+
+        with self._context_lock:
+            if (
+                revision != self._game_context_revision
+                or playset_id != self.state_repository.get_current_playset_id(game.id)
+            ):
+                return {"discarded": True}
+            if workshop_ids:
+                ordered_ids, missing = resolve_share_with_pending(references, self._assets)
+            if subscription_failures:
+                failed_ids = {item["workshop_id"] for item in subscription_failures}
+                ordered_ids = [
+                    mod_id for mod_id in ordered_ids
+                    if not (pending := parse_pending_workshop_mod_id(mod_id)) or pending[0] not in failed_ids
+                ]
+                if not ordered_ids:
+                    raise ValueError("share.subscriptionFailed")
+            self.state_repository.update_playset(playset_id, ordered_ids, game.id)
+            payload = self._current_playset_payload()
             return {
-                **self._current_playset_payload(),
+                **payload,
                 "missing": missing,
-                "pending_workshop_ids": pending_workshop_ids,
+                "pending_workshop_ids": list(dict.fromkeys(
+                    pending[0] for mod_id in payload["missing_mod_ids"]
+                    if (pending := parse_pending_workshop_mod_id(mod_id))
+                )),
+                "subscription_failures": subscription_failures,
             }
 
     @staticmethod
@@ -2948,6 +2983,31 @@ class API:
             "mode": mode,
         }
 
+    @staticmethod
+    def _subscribe_workshop_import_items(
+        workshop_ids: list[str], app_id: int,
+    ) -> tuple[list[str], list[str], list[dict[str, str]]]:
+        subscribed_ids: list[str] = []
+        already_subscribed_ids: list[str] = []
+        failures: list[dict[str, str]] = []
+        for start in range(0, len(workshop_ids), 200):
+            result = subscribe_workshop_items(workshop_ids[start : start + 200], app_id=app_id)
+            subscribed_ids.extend(str(item) for item in result.get("subscribed", []))
+            already_subscribed_ids.extend(str(item) for item in result.get("already_subscribed", []))
+            failed = result.get("failed")
+            if not isinstance(failed, list):
+                continue
+            for item in failed:
+                if not isinstance(item, dict):
+                    continue
+                workshop_id = str(item.get("workshop_id") or "").strip()
+                if workshop_id.isdigit():
+                    failures.append({
+                        "workshop_id": workshop_id,
+                        "error": str(item.get("error") or "").strip(),
+                    })
+        return subscribed_ids, already_subscribed_ids, failures
+
     def _import_workshop_collection(self, collection_value: str) -> dict[str, Any]:
         collection = fetch_workshop_collection(
             collection_value,
@@ -2977,32 +3037,10 @@ class API:
             for workshop_id in dict.fromkeys(workshop_ids)
             if not subscription_by_workshop_id.get(workshop_id, False)
         ]
-        subscribed_ids: list[str] = []
-        already_subscribed_ids: list[str] = []
-        subscription_failures: list[dict[str, str]] = []
         try:
-            for start in range(0, len(unsubscribed_ids), 200):
-                result = subscribe_workshop_items(
-                    unsubscribed_ids[start : start + 200],
-                    app_id=int(self._active_game().app_id),
-                )
-                subscribed_ids.extend(str(item) for item in result.get("subscribed", []))
-                already_subscribed_ids.extend(
-                    str(item) for item in result.get("already_subscribed", [])
-                )
-                failed = result.get("failed")
-                if isinstance(failed, list):
-                    for item in failed:
-                        if not isinstance(item, dict):
-                            continue
-                        workshop_id = str(item.get("workshop_id") or "").strip()
-                        if workshop_id.isdigit():
-                            subscription_failures.append(
-                                {
-                                    "workshop_id": workshop_id,
-                                    "error": str(item.get("error") or "").strip(),
-                                }
-                            )
+            subscribed_ids, already_subscribed_ids, subscription_failures = self._subscribe_workshop_import_items(
+                unsubscribed_ids, int(self._active_game().app_id),
+            )
         except SteamworksBridgeError as exc:
             raise ValueError(f"自动订阅合集 MOD 失败：{exc}") from exc
 
@@ -3054,6 +3092,7 @@ class API:
         references_by_workshop_id = {
             str(reference["workshop_id"]): reference
             for reference in references
+            if reference.get("workshop_id")
         }
         language = steam_language_for_interface(
             str(self.settings_service.get().get("language") or "")
@@ -3063,7 +3102,7 @@ class API:
                 list(references_by_workshop_id),
                 language,
                 app_id=int(self._active_game().app_id),
-            )
+            ) if references_by_workshop_id else []
         except SteamworksBridgeError as exc:
             raise ValueError(f"无法检查官方配置中的 Workshop 订阅状态：{exc}") from exc
         unsubscribed = []
@@ -3688,6 +3727,95 @@ class API:
             "failed_count": sum(row["status"] == "failed" for row in results),
             "partial_count": sum(row["status"] == "partial" for row in results),
             "scan": self._scan_mods(False),
+        }
+
+    def _sfo_source_dependencies(self, asset: ModAsset, vanilla_name: str) -> list[Path]:
+        installed = list(self._assets.values())
+        by_name = {mod.pack_name.casefold(): mod for mod in installed if Path(mod.path).is_file()}
+        seen = {asset.id}
+        pending = [asset]
+        dependencies = []
+        for mod in pending:
+            if mod.pack_name.casefold() == SFO_PACK:
+                raise ValueError("sfoPatch.requiresSfo")
+            if mod.id != asset.id:
+                dependencies.append(Path(mod.path))
+            related = []
+            ignore_missing = "missing_dependency" in mod.ignored_warning_codes
+            for name in mod.dependency_packs:
+                if name.casefold() == vanilla_name.casefold():
+                    continue
+                dependency = by_name.get(name.casefold())
+                if dependency is None:
+                    if ignore_missing:
+                        continue
+                    raise ValueError(f"sfoPatch.missingDependency|{name}")
+                related.append(dependency)
+            for item in mod.required_workshop_items:
+                workshop_id = item.get("workshop_id")
+                matches = [other for other in by_name.values() if other.workshop_id == workshop_id]
+                if not matches and not ignore_missing:
+                    raise ValueError(f"sfoPatch.missingDependency|{item.get('title') or workshop_id}")
+                related.extend(matches)
+            for dependency in related:
+                if dependency.id not in seen:
+                    seen.add(dependency.id)
+                    pending.append(dependency)
+        return dependencies
+
+    @_requires_idle_game
+    def _create_sfo_patch(self, mod_id: str) -> dict[str, Any]:
+        paths = self.settings_service.resolve_game_paths()
+        if paths.game_id != "warhammer3":
+            raise ValueError("sfoPatch.unsupportedGame")
+        asset = self._require_asset(mod_id)
+        source = Path(asset.path)
+        if (not source.is_file() or source.suffix.casefold() != ".pack"
+                or source.name.casefold() == SFO_PACK or source.stem.casefold().endswith("_sfo")
+                or is_internal_feature_mod(asset, paths.game_id)):
+            raise ValueError("sfoPatch.invalidSource")
+        if not paths.data_path or not (vanilla := Path(paths.data_path) / "db.pack").is_file():
+            raise ValueError("sfoPatch.gameDataMissing")
+        target = vanilla.with_name(f"!{source.stem}_sfo.pack")
+        if target.exists() or any(mod.pack_name.casefold() == target.name.casefold() for mod in self._assets.values()):
+            raise ValueError(f"sfoPatch.exists|{target.name}")
+        sfo = next((Path(mod.path) for mod in self._assets.values()
+                    if mod.pack_name.casefold() == SFO_PACK and Path(mod.path).is_file()), None)
+        if sfo is None:
+            raise ValueError("sfoPatch.sfoMissing")
+        dependencies = self._sfo_source_dependencies(asset, vanilla.name)
+        inputs = (source, vanilla, sfo, *dependencies)
+
+        def fingerprint():
+            return [(stat.st_size, stat.st_mtime_ns) for path in inputs for stat in (path.stat(),)]
+
+        snapshot = fingerprint()
+        entries, reports, skills = build_sfo_patch(source, vanilla, sfo, dependencies)
+        if snapshot != fingerprint():
+            raise ValueError("sfoPatch.sourceChanged")
+        if not entries:
+            return {"path": "", "units": reports, "skills": skills}
+        title = asset.display_name.strip() or source.stem
+        if asset.workshop_id:
+            metadata = self.workshop_service.get_many(
+                [asset.workshop_id], self.interface_language(), app_id=paths.game_definition.app_id,
+            )
+            title = str(metadata.get(asset.workshop_id, {}).get("title") or title)
+        # The alias is user data, independent of the original MOD's own alias.
+        alias = f"{title} SFO补丁"
+        patch_id = _asset_id(SOURCE_DATA, target)
+        try:
+            write_pfh5_pack(target, entries, dependencies=(source.name, sfo.name), overwrite=False)
+        except FileExistsError as exc:
+            raise ValueError(f"sfoPatch.exists|{target.name}") from exc
+        try:
+            self.state_repository.save_user_mod_data(patch_id, alias, "")
+        except Exception:
+            target.unlink()
+            raise
+        return {
+            "path": str(target), "alias": alias, "mod_id": patch_id,
+            "units": reports, "skills": skills, "scan": self._scan_mods(False),
         }
 
     @_requires_idle_game

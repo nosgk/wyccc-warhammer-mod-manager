@@ -35,7 +35,6 @@ const props = defineProps({
   unitDataModIds: { type: Array, default: () => [] },
   folders: { type: Array, default: () => [] },
   folderLayout: { type: Array, default: () => [] },
-  foldersVisible: { type: Boolean, default: false },
   folderFilter: { type: String, default: '' },
   folderModCounts: { type: Object, default: () => ({}) },
   busy: { type: Boolean, default: false },
@@ -61,7 +60,6 @@ const emit = defineEmits([
   'update:sort-descending',
   'open-unit-data',
   'toggle-folder',
-  'update:folders-visible',
   'create-folder',
   'folder-context-menu',
   'rename-folder',
@@ -90,9 +88,6 @@ const folderFilterOptions = computed(() => [
   ...props.folders.map(folder => ({ value: folder.id, label: folder.name })),
 ])
 const displayGroups = computed(() => {
-  if (!props.foldersVisible) return props.mods.map(mod => ({
-    key: `mod:${mod.id}`, folder: null, mods: [mod], visibleMods: [mod], expanded: true,
-  }))
   const searching = props.searchTokens.length > 0 || props.searchActive || props.warningsOnly
   const folders = props.folderFilter === UNGROUPED_FOLDER ? []
     : props.folders.filter(folder => !props.folderFilter || folder.id === props.folderFilter)
@@ -155,7 +150,6 @@ const folderMembers = computed(() => new Map(
 ))
 const groupedModIds = computed(() => new Set(props.folders.flatMap(folder => folder.mod_ids || [])))
 const shouldAssignFolder = (folderId, payload = currentDragSource()) => {
-  if (!props.foldersVisible) return false
   if (!payload?.ids?.length) return false
   if (!folderId) return payload.ids.some(id => groupedModIds.value.has(id))
   const members = folderMembers.value.get(folderId)
@@ -451,13 +445,9 @@ watch(
         </button>
         <span class="count-badge">{{ mods.length }}</span>
       </div>
-      <div class="panel-folder-controls">
-        <button v-if="!active" type="button" class="secondary-button" :disabled="busy"
+      <div v-if="!active" class="panel-folder-controls">
+        <button type="button" class="secondary-button" :disabled="busy"
           data-testid="create-empty-folder" @click="emit('create-folder')">{{ t('folders.create') }}</button>
-        <button type="button" class="secondary-button" :disabled="busy" :aria-pressed="foldersVisible"
-          data-testid="toggle-folder-view" @click="emit('update:folders-visible', !foldersVisible)">
-          {{ t(foldersVisible ? 'folders.hide' : 'folders.show') }}
-        </button>
       </div>
       <div class="panel-search-controls">
         <TagSearchBox
@@ -492,7 +482,7 @@ watch(
           @update:descending="emit('update:sort-descending', $event)"
         />
       </div>
-      <div v-if="foldersVisible && (folders.length || folderFilter)" class="panel-folder-filter">
+      <div v-if="folders.length || folderFilter" class="panel-folder-filter">
         <span>{{ t('folders.filter') }}</span>
         <ThemedSelect
           :model-value="folderFilter"

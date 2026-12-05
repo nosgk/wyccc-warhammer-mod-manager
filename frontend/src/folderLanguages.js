@@ -1,6 +1,6 @@
 export const folderEntries = {
-  'folders.show': ['显示文件夹', 'Show folders', '폴더 표시', 'Показать папки', 'フォルダーを表示', 'Mostrar carpetas'],
   'folders.hide': ['隐藏文件夹', 'Hide folders', '폴더 숨기기', 'Скрыть папки', 'フォルダーを非表示', 'Ocultar carpetas'],
+  'folders.hideHelp': ['平铺显示所有 MOD，忽略文件夹筛选和分组位置；取消勾选后恢复文件夹视图。', 'Show MODs as a flat list, ignoring folder filters and group positions. Uncheck to restore folders.', '폴더 필터와 그룹 위치를 무시하고 MOD를 목록으로 표시합니다. 해제하면 폴더 보기를 복원합니다.', 'Показать моды плоским списком без фильтров и расположения папок. Снимите флажок, чтобы вернуть папки.', 'フォルダーの絞り込みや配置を使わずにMODを一覧表示します。解除するとフォルダー表示に戻ります。', 'Muestra los MODs en una lista sin filtros ni posiciones de carpetas. Desmarca para restaurar las carpetas.'],
   'folders.menu': ['文件夹操作', 'Folder actions', '폴더 작업', 'Действия с папкой', 'フォルダー操作', 'Acciones de carpeta'],
   'folders.release': ['释放所有 MOD', 'Release all MODs', '모든 MOD 꺼내기', 'Убрать все моды из папки', 'すべてのMODを取り出す', 'Sacar todos los MODs'],
   'folders.unsubscribe': ['删除文件夹并取消订阅', 'Delete folder and unsubscribe', '폴더 삭제 및 구독 취소', 'Удалить папку и отписаться', 'フォルダーを削除して購読解除', 'Eliminar carpeta y cancelar suscripciones'],

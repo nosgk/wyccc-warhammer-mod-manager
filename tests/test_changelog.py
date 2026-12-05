@@ -34,6 +34,34 @@ class ChangelogTests(unittest.TestCase):
                 for release in releases:
                     self.assertTrue(all(entry["title"] for entry in release["entries"]))
 
+    def test_merged_138_release_lists_upstream_and_fork_changes(self) -> None:
+        # Upstream and this fork each published their own 1.3.8. One catalog entry carries
+        # upstream's change first and then the fork's, so neither set is lost.
+        expected_keys = [
+            "v138_audio_pool_expansion",
+            "v138_folder_toggle",
+            "v138_create_empty_folder",
+            "v138_folder_context_menu",
+            "v138_name_sorting",
+            "v138_unsubscribe_preview",
+            "v138_unsubscribe_safety",
+            "v138_unsubscribe_result",
+            "v138_release_members",
+            "v138_drag_behavior",
+            "v138_languages",
+        ]
+        release = next(release for release in CHANGELOG_STRUCTURE if release["version"] == "1.3.8")
+        self.assertEqual(
+            [key for _, changes in release["entries"] for _, key in changes], expected_keys
+        )
+        texts = set()
+        for language in sorted(SUPPORTED_CHANGELOG_LANGUAGES):
+            localized = next(item for item in get_all_changelogs(language) if item["version"] == "1.3.8")
+            changes = [change for entry in localized["entries"] for change in entry["changes"]]
+            self.assertEqual(len({change["text"] for change in changes}), len(expected_keys))
+            texts.add(tuple(change["text"] for change in changes))
+        self.assertEqual(len(texts), len(SUPPORTED_CHANGELOG_LANGUAGES))
+
     def test_unknown_language_falls_back_to_default(self) -> None:
         self.assertEqual(get_all_changelogs("xx-XX"), get_all_changelogs("zh-CN"))
 

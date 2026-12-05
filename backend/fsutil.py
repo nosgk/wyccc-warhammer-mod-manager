@@ -18,13 +18,22 @@ from typing import Any
 
 
 def atomic_write_bytes(
-    path: str | Path, data: bytes, *, mode: int | None = None, verify: bool = False
+    path: str | Path,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    verify: bool = False,
+    overwrite: bool = True,
 ) -> Path:
     """Write bytes atomically and return the destination path.
 
     When ``verify`` is true, the destination is read back and compared. This is
     used by load-order writes, where a silent short write would make the game
     load the wrong MOD set.
+
+    When ``overwrite`` is false and the destination already exists, the write
+    raises ``FileExistsError`` and leaves the existing file untouched. SFO patch
+    creation relies on this so it never replaces a player's Pack.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -39,7 +48,12 @@ def atomic_write_bytes(
             os.fsync(stream.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
-        os.replace(temporary, target)
+        if overwrite:
+            os.replace(temporary, target)
+        elif os.name == "nt":
+            os.rename(temporary, target)  # Windows rename fails if the destination exists.
+        else:
+            os.link(temporary, target)
         if verify and target.read_bytes() != data:
             raise OSError(f"write verification failed: {target}")
     finally:

@@ -23,7 +23,6 @@ describe('folder filtering, batch enablement and MOD drops through the actual li
   const mountApp = async () => {
     wrapper = mount(App, { global: { plugins: [pinia] } })
     await flushPromises()
-    for (const toggle of wrapper.findAll('[data-testid="toggle-folder-view"]')) await toggle.trigger('click')
     invokeMock.mockClear()
   }
 

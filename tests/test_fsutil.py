@@ -31,6 +31,21 @@ class AtomicWriteTests(unittest.TestCase):
             atomic_write_bytes(path, b"\x00\x01")
             self.assertEqual(path.read_bytes(), b"\x00\x01")
 
+    def test_atomic_write_bytes_without_overwrite_keeps_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "value.bin"
+            path.write_bytes(b"original")
+            with self.assertRaises(FileExistsError):
+                atomic_write_bytes(path, b"replacement", overwrite=False)
+            self.assertEqual(path.read_bytes(), b"original")
+            self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
+    def test_atomic_write_bytes_without_overwrite_creates_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "value.bin"
+            atomic_write_bytes(path, b"created", overwrite=False)
+            self.assertEqual(path.read_bytes(), b"created")
+
     def test_atomic_copy_preserves_content_and_leaves_no_temp(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -17,7 +17,6 @@ describe('V1.1 folder management', () => {
     await flushPromises()
   }
   const openMenu = async () => {
-    await panel(true).get('[data-testid="toggle-folder-view"]').trigger('click')
     await panel(true).get('[data-testid="mod-folder-ui"]').trigger('contextmenu', { clientX: 400, clientY: 300 })
   }
   beforeEach(() => {
@@ -35,20 +34,21 @@ describe('V1.1 folder management', () => {
   })
   afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
 
-  it('defaults both lists to flat and restores real order after independent view toggles', async () => {
+  // Folders follow upstream since 1.4.2: shown by default, hidden from the header toggle.
+  it('shows folders by default and restores the real order when the header toggle hides them', async () => {
     await start()
-    expect(wrapper.findAll('.mod-folder-row')).toHaveLength(0)
-    expect(names(true)).toEqual(['a', 'b', 'c'])
-    await panel(true).get('[data-testid="toggle-folder-view"]').trigger('click')
     expect(names(true)).toEqual(['a', 'c', 'b'])
-    expect(panel(false).get('[data-testid="toggle-folder-view"]').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.findAll('.mod-folder-row')).toHaveLength(1)
     store.setModFolderFilter('active', 'ui')
     await flushPromises()
     expect(names(true)).toEqual(['a', 'c'])
-    await panel(true).get('[data-testid="toggle-folder-view"]').trigger('click')
+    await wrapper.get('[data-testid="hide-mod-folders"]').setValue(true)
+    expect(wrapper.findAll('.mod-folder-row')).toHaveLength(0)
     expect(names(true)).toEqual(['a', 'b', 'c'])
     expect(store.activeIds).toEqual(['a', 'b', 'c'])
     expect(invokeMock.mock.calls.some(([method]) => ['save_load_order', 'update_playset'].includes(method))).toBe(false)
+    await wrapper.get('[data-testid="hide-mod-folders"]').setValue(false)
+    expect(names(true)).toEqual(['a', 'c'])
   })
 
   it('creates an empty named folder from the inactive panel and shows it immediately', async () => {
@@ -64,7 +64,8 @@ describe('V1.1 folder management', () => {
     await flushPromises()
     expect(invokeMock).toHaveBeenCalledWith('create_mod_folder', '新文件夹', [], 'warhammer3', 'default')
     expect(panel(false).get('[data-testid="mod-folder-empty"]').text()).toContain('新文件夹')
-    expect(panel(true).findAll('.mod-folder-row')).toHaveLength(0)
+    expect(panel(true).findAll('.mod-folder-row')).toHaveLength(1)
+    expect(panel(true).find('[data-testid="mod-folder-empty"]').exists()).toBe(false)
   })
 
   it('releases every member through the folder menu without changing enablement', async () => {

@@ -19,6 +19,7 @@ import ModDiagnosticsModal from './components/ModDiagnosticsModal.vue'
 import ModAIAnalysisModal from './components/ModAIAnalysisModal.vue'
 import ModOrderAnalysisModal from './components/ModOrderAnalysisModal.vue'
 import SchemaUpdateModal from './components/SchemaUpdateModal.vue'
+import SfoPatchModal from './components/SfoPatchModal.vue'
 import ModList from './components/ModList.vue'
 import OfficialProfileImportModal from './components/OfficialProfileImportModal.vue'
 import SaveGamesModal from './components/SaveGamesModal.vue'
@@ -72,13 +73,13 @@ const officialProfilePreview = ref(null)
 const showDeleteMods = ref(false)
 const deleteModsPreview = ref(null)
 const schemaUpdate = reactive({ open: false, pending: false, report: null, error: '' })
+const sfoPatch = reactive({ open: false, pending: false, report: null, error: '' })
 const updateDialog = reactive({ open: false, mode: 'update' })
 const shareValue = ref('')
 const unitDataSearch = ref('')
 const unitDataUnitKey = ref('')
 const unitDataSnapshotToken = ref('')
 const contextMenu = reactive({ open: false, x: 0, y: 0, modId: '' })
-const folderViews = reactive({ active: false, inactive: false })
 const folderMenu = reactive({ open: false, x: 0, y: 0, folder: null })
 const workshopPublish = reactive({ open: false, mode: 'upload', modId: '', queue: [] })
 const confirmationDialog = reactive({ open: false, message: '', confirmLabel: '', danger: false })
@@ -239,6 +240,7 @@ watch(supportsWh3Tools, supported => {
   showUnitEncyclopedia.value = false
   showGameDataModification.value = false
   showCompatibilityPatch.value = false
+  sfoPatch.open = false
   showOfficialProfileImport.value = false
   officialProfilePreview.value = null
 })
@@ -448,29 +450,7 @@ const exportShare = async () => {
 
 const importShare = async value => {
   try {
-    const preview = await store.previewShareImport(value)
-    const unsubscribed = preview.unsubscribed || []
-    if (unsubscribed.length) {
-      const visibleItems = unsubscribed.slice(0, 20).map(item => {
-        const name = item.title || item.pack_name || t('app.workshopItem', { id: item.workshop_id })
-        return t('app.subscriptionItem', { name, id: item.workshop_id })
-      })
-      if (unsubscribed.length > visibleItems.length) {
-        visibleItems.push(t('app.moreUnsubscribed', { count: unsubscribed.length - visibleItems.length }))
-      }
-      const confirmed = await requestConfirmation({
-        message: t('app.confirmSubscribe', { items: visibleItems.join('\n') }),
-      })
-      if (!confirmed) return
-      await store.subscribeWorkshopItems(unsubscribed.map(item => item.workshop_id))
-    }
-    await store.importShare(value)
-    if (unsubscribed.length) {
-      store.notify(
-        t('app.subscribedRescan', { count: unsubscribed.length }),
-      )
-    }
-    showShare.value = false
+    if (await store.importShare(value)) showShare.value = false
   } catch {
     // Store actions surface failures through the shared toast.
   }
@@ -613,6 +593,7 @@ const shortcutsBlocked = () => (
   || showOfficialProfileImport.value
   || showDeleteMods.value
   || schemaUpdate.open
+  || sfoPatch.open
   || updateDialog.open
   || contextMenu.open
   || folderMenu.open
@@ -704,7 +685,6 @@ const deleteModFolder = async folder => {
 }
 
 const createEmptyFolder = () => {
-  folderViews.inactive = true
   Object.assign(folderDialog, { open: true, rename: false, folderId: '', name: '', modIds: [], error: '' })
 }
 const openFolderMenu = payload => {
@@ -838,6 +818,16 @@ const handleContextAction = async ({ action, value, mod }) => {
         return
       }
       await store.openModInRpfm(mod.id)
+    } else if (action === 'create-sfo-patch') {
+      if (!supportsWh3Tools.value || actionIds.length !== 1 || store.runtime.running || store.busy) return
+      Object.assign(sfoPatch, { open: true, pending: true, report: null, error: '' })
+      try {
+        sfoPatch.report = await store.createSfoPatch(mod.id)
+      } catch (error) {
+        sfoPatch.error = error.message || String(error)
+      } finally {
+        sfoPatch.pending = false
+      }
     } else if (action === 'update-table-schemas') {
       if (store.runtime.running || store.busy) return
       Object.assign(schemaUpdate, { open: true, pending: true, report: null, error: '' })
@@ -1169,7 +1159,7 @@ const refreshDiagnostics = async (open = true) => {
       crashDiagnosis.value = diagnosis
       diagnosticHistory.value = history
     }
-    if (open || session.running || crashDiagnosis.value.should_notify) showDiagnostics.value = true
+    if (open) showDiagnostics.value = true
   } catch (error) {
     if (open) store.notify(error.message, 'error')
   } finally { diagnosticsPolling = false }
@@ -1288,6 +1278,10 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="header-actions">
+        <label class="header-button flat-list-toggle" :title="t('folders.hideHelp')">
+          <input v-model="store.hideModFolders" type="checkbox" data-testid="hide-mod-folders" />
+          <span>{{ t('folders.hide') }}</span>
+        </label>
         <span class="header-mod-count">
           {{ t('app.packCount', { count: store.mods.length }) }} · {{ t('app.enabledCount', { count: store.activeIds.length }) }}
         </span>
@@ -1317,12 +1311,10 @@ onBeforeUnmount(() => {
       <ModList
         :title="t('app.inactiveMods')"
         :mods="store.inactiveMods"
-        :folders="store.modFolders"
-        :folders-visible="folderViews.inactive"
-        @update:folders-visible="value => { folderViews.inactive = value; if (!value) store.setModFolderFilter('inactive', '') }"
-        @create-folder="createEmptyFolder"
-        @folder-context-menu="openFolderMenu"
-        :folder-layout="store.modFolderLayouts.inactive"
+              :folders="store.hideModFolders ? [] : store.modFolders"
+              @create-folder="createEmptyFolder"
+              @folder-context-menu="openFolderMenu"
+              :folder-layout="store.hideModFolders ? [] : store.modFolderLayouts.inactive"
         :folder-filter="store.modFolderFilter('inactive')"
         :folder-mod-counts="store.modFolderCounts"
         :busy="!!store.busy"
@@ -1377,11 +1369,9 @@ onBeforeUnmount(() => {
         :title="t('app.activeMods')"
         active
         :mods="store.activeMods"
-        :folders="store.modFolders"
-        :folders-visible="folderViews.active"
-        @update:folders-visible="value => { folderViews.active = value; if (!value) store.setModFolderFilter('active', '') }"
-        @folder-context-menu="openFolderMenu"
-        :folder-layout="store.modFolderLayouts.active"
+              :folders="store.hideModFolders ? [] : store.modFolders"
+              @folder-context-menu="openFolderMenu"
+              :folder-layout="store.hideModFolders ? [] : store.modFolderLayouts.active"
         :folder-filter="store.modFolderFilter('active')"
         :folder-mod-counts="store.modFolderCounts"
         :busy="!!store.busy"
@@ -1488,9 +1478,6 @@ onBeforeUnmount(() => {
           {{ t('app.compatibilityPatch') }}
         </button>
         <div class="footer-analysis-actions">
-          <button v-if="supportsPackActions" type="button" class="secondary-button sync-data-button footer-diagnostics-button"
-            :disabled="!!store.busy || !store.pathHealth.game_ready" data-testid="mod-diagnostics-button"
-            @click="refreshDiagnostics(true)">{{ t('diagnostics.title') }}</button>
           <button type="button" class="secondary-button sync-data-button footer-ai-analysis-button"
             :disabled="!!store.busy" data-testid="ai-analysis-button"
             @click="showAIAnalysis = true">{{ t('aiAnalysis.title') }}</button>
@@ -1573,6 +1560,7 @@ onBeforeUnmount(() => {
       @detect="detectPaths"
       @check-update="checkForUpdates"
       @show-changelog="openChangelog"
+      @open-diagnostics="showSettings = false; refreshDiagnostics(true)"
     />
 
     <GameDataModificationModal
@@ -1760,6 +1748,7 @@ onBeforeUnmount(() => {
       :keyboard-shortcuts="store.settings.keyboard_shortcuts"
       :busy="!!store.busy"
       :pack-actions="supportsPackActions"
+      :sfo-patch-supported="supportsWh3Tools"
       :voice-units-table-compatibility-supported="supportsWh3Tools"
       :folders="store.modFolders"
       @close="closeModContextMenu"
@@ -1768,6 +1757,8 @@ onBeforeUnmount(() => {
 
     <SchemaUpdateModal :open="schemaUpdate.open" :pending="schemaUpdate.pending"
       :report="schemaUpdate.report" :error="schemaUpdate.error" @close="schemaUpdate.open = false" />
+    <SfoPatchModal :open="sfoPatch.open" :pending="sfoPatch.pending"
+      :report="sfoPatch.report" :error="sfoPatch.error" @close="sfoPatch.open = false" />
 
     <DeleteModsModal
       :open="showDeleteMods"
